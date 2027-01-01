@@ -1236,8 +1236,11 @@
       } catch {}
     }
 
-    function speakBall(ball) {
-      if (!hostState.voiceEnabled || !('speechSynthesis' in window) || !ball) return;
+    const bingoAudio = new Audio();
+    bingoAudio.preload = 'auto';
+
+    function speakBallFallback(ball) {
+      if (!('speechSynthesis' in window)) return;
       try {
         window.speechSynthesis.cancel();
         const text = hostState.mode === 75
@@ -1248,6 +1251,22 @@
         utter.rate = 0.92;
         window.speechSynthesis.speak(utter);
       } catch {}
+    }
+
+    function speakBall(ball) {
+      if (!hostState.voiceEnabled || !ball) return;
+      try {
+        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+        bingoAudio.pause();
+        bingoAudio.currentTime = 0;
+        bingoAudio.src = `audio/${hostState.mode}-${ball}.mp3`;
+        const playPromise = bingoAudio.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => speakBallFallback(ball));
+        }
+      } catch {
+        speakBallFallback(ball);
+      }
     }
 
     function getGroupShareUrl() {
@@ -1409,7 +1428,10 @@
     el('chkVoice').addEventListener('change', (e) => {
       hostState.voiceEnabled = e.target.checked;
       saveHostState(); renderHostView();
-      if (!hostState.voiceEnabled && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+      if (!hostState.voiceEnabled) {
+        bingoAudio.pause();
+        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      }
       showToast(hostState.voiceEnabled ? 'Narrador ativado' : 'Narrador desativado');
     });
 
