@@ -493,6 +493,50 @@
     }
 
     .draw-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+    .virtual-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+    .btn-auto { background: #0f766e; color: #fff; }
+    .btn-auto:hover { background: #115e59; }
+    .btn-auto.running { background: #d97706; color: #fff; }
+    .btn-auto.running:hover { background: #b45309; }
+    .auto-speed-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      background: #f1f5f9;
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .speed-btn {
+      width: 34px;
+      height: 34px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #fff;
+      color: var(--text);
+      font-size: 20px;
+      font-weight: 900;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+    }
+    .speed-btn:active { transform: scale(0.95); }
+    .speed-value { min-width: 38px; text-align: center; font-size: 16px; color: var(--primary); }
+    .auto-countdown {
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #f59e0b;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 800;
+    }
     .fisico-hint {
       background: #eff6ff;
       color: #1e40af;
@@ -764,9 +808,21 @@
           </div>
 
           <div class="draw-actions">
-            <button id="btnDrawVirtual" class="btn btn-primary btn-lg hidden" type="button">
-              🎲 Sortear Pedra
-            </button>
+            <div id="virtualControls" class="virtual-controls hidden">
+              <button id="btnDrawVirtual" class="btn btn-primary btn-lg" type="button">
+                🎲 Sortear Pedra
+              </button>
+              <button id="btnToggleAuto" class="btn btn-auto btn-lg" type="button">
+                ▶ Automático
+              </button>
+            </div>
+            <div id="autoSpeedBar" class="auto-speed-bar hidden">
+              <span>Tempo:</span>
+              <button id="btnSpeedMinus" class="speed-btn" type="button" aria-label="Diminuir tempo">−</button>
+              <span id="speedValue" class="speed-value">3s</span>
+              <button id="btnSpeedPlus" class="speed-btn" type="button" aria-label="Aumentar tempo">+</button>
+              <span id="autoCountdown" class="auto-countdown hidden">Próxima em 3s</span>
+            </div>
             <div id="fisicoHint" class="fisico-hint">
               Gire seu globo físico e <strong>toque no número abaixo</strong> para registrar.
             </div>
@@ -1215,8 +1271,13 @@
       winType: 'linha',
       globeMode: 'fisico',
       voiceEnabled: false,
+      autoIntervalSec: 3,
       drawn: [],
     };
+
+    let autoRunning = false;
+    let autoTimer = null;
+    let autoSecondsLeft = 0;
 
     function loadHostState() {
       try {
@@ -1225,6 +1286,9 @@
           const parsed = JSON.parse(raw);
           if (parsed && Array.isArray(parsed.drawn)) {
             hostState = { ...hostState, ...parsed };
+            if (!Number.isFinite(hostState.autoIntervalSec) || hostState.autoIntervalSec < 2) {
+              hostState.autoIntervalSec = 3;
+            }
           }
         }
       } catch {}
@@ -1269,6 +1333,79 @@
       }
     }
 
+    function drawOneVirtualBall() {
+      const drawnSet = new Set(hostState.drawn);
+      const remaining = [];
+      for (let i = 1; i <= hostState.mode; i++) if (!drawnSet.has(i)) remaining.push(i);
+      if (!remaining.length) {
+        stopAutoDraw(false);
+        showToast('Todas as pedras já saíram!');
+        return false;
+      }
+      const ball = remaining[Math.floor(Math.random() * remaining.length)];
+      hostState.drawn.push(ball);
+      saveHostState();
+      renderHostView();
+      speakBall(ball);
+      return true;
+    }
+
+    function updateAutoUI() {
+      const btn = el('btnToggleAuto');
+      const cd = el('autoCountdown');
+      el('speedValue').textContent = `${hostState.autoIntervalSec}s`;
+      btn.classList.toggle('running', autoRunning);
+      btn.textContent = autoRunning ? '⏸ Pausar' : '▶ Automático';
+      if (autoRunning) {
+        cd.classList.remove('hidden');
+        cd.textContent = `Próxima em ${autoSecondsLeft}s`;
+      } else {
+        cd.classList.add('hidden');
+      }
+    }
+
+    function stopAutoDraw(showMsg = false) {
+      if (autoTimer) {
+        clearInterval(autoTimer);
+        autoTimer = null;
+      }
+      const wasRunning = autoRunning;
+      autoRunning = false;
+      updateAutoUI();
+      if (showMsg && wasRunning) showToast('Sorteio automático pausado.');
+    }
+
+    function startAutoDraw() {
+      if (autoRunning) return;
+      if (hostState.drawn.length >= hostState.mode) {
+        showToast('Todas as pedras já saíram!');
+        return;
+      }
+      autoRunning = true;
+      // Sorteia a primeira pedra ja no clique (ajuda a liberar o audio na TV Samsung)
+      const ok = drawOneVirtualBall();
+      if (!ok || hostState.drawn.length >= hostState.mode) {
+        stopAutoDraw(false);
+        return;
+      }
+      autoSecondsLeft = hostState.autoIntervalSec;
+      updateAutoUI();
+      autoTimer = setInterval(() => {
+        if (!autoRunning) return;
+        autoSecondsLeft -= 1;
+        if (autoSecondsLeft <= 0) {
+          const drew = drawOneVirtualBall();
+          if (!drew || hostState.drawn.length >= hostState.mode) {
+            stopAutoDraw(false);
+            return;
+          }
+          autoSecondsLeft = hostState.autoIntervalSec;
+        }
+        updateAutoUI();
+      }, 1000);
+      showToast(`Sorteio automático ligado (${hostState.autoIntervalSec}s entre pedras)`);
+    }
+
     function getGroupShareUrl() {
       const base = window.location.origin + window.location.pathname;
       return `${base}?jogar=${hostState.mode}`;
@@ -1284,9 +1421,11 @@
 
       el('chkVoice').checked = voiceEnabled;
       el('btnRepeatVoice').classList.toggle('hidden', !voiceEnabled || drawn.length === 0);
-      el('btnDrawVirtual').classList.toggle('hidden', globeMode !== 'virtual');
+      el('virtualControls').classList.toggle('hidden', globeMode !== 'virtual');
+      el('autoSpeedBar').classList.toggle('hidden', globeMode !== 'virtual');
       el('fisicoHint').classList.toggle('hidden', globeMode !== 'fisico');
       el('btnUndoDraw').disabled = drawn.length === 0;
+      updateAutoUI();
 
       const circle = el('currentBallCircle');
       const lastBall = drawn.length ? drawn[drawn.length - 1] : null;
@@ -1422,7 +1561,7 @@
     // Eventos Anfitriao
     el('btnWinLinha').addEventListener('click', () => { hostState.winType = 'linha'; saveHostState(); renderHostView(); showToast('Objetivo: Linha / Quina'); });
     el('btnWinCheia').addEventListener('click', () => { hostState.winType = 'cheia'; saveHostState(); renderHostView(); showToast('Objetivo: Cartela Cheia'); });
-    el('btnGlobeFisico').addEventListener('click', () => { hostState.globeMode = 'fisico'; saveHostState(); renderHostView(); showToast('Globo Físico ativado'); });
+    el('btnGlobeFisico').addEventListener('click', () => { stopAutoDraw(false); hostState.globeMode = 'fisico'; saveHostState(); renderHostView(); showToast('Globo Físico ativado'); });
     el('btnGlobeVirtual').addEventListener('click', () => { hostState.globeMode = 'virtual'; saveHostState(); renderHostView(); showToast('Globo Virtual ativado'); });
 
     el('chkVoice').addEventListener('change', (e) => {
@@ -1440,13 +1579,35 @@
     });
 
     el('btnDrawVirtual').addEventListener('click', () => {
-      const drawnSet = new Set(hostState.drawn);
-      const remaining = [];
-      for (let i = 1; i <= hostState.mode; i++) if (!drawnSet.has(i)) remaining.push(i);
-      if (!remaining.length) { showToast('Todas as pedras já saíram!'); return; }
-      const ball = remaining[Math.floor(Math.random() * remaining.length)];
-      hostState.drawn.push(ball);
-      saveHostState(); renderHostView(); speakBall(ball);
+      drawOneVirtualBall();
+      if (autoRunning) {
+        autoSecondsLeft = hostState.autoIntervalSec;
+        updateAutoUI();
+      }
+    });
+
+    el('btnToggleAuto').addEventListener('click', () => {
+      if (autoRunning) stopAutoDraw(true);
+      else startAutoDraw();
+    });
+
+    el('btnSpeedMinus').addEventListener('click', () => {
+      if (hostState.autoIntervalSec > 2) {
+        hostState.autoIntervalSec -= 1;
+        if (autoRunning && autoSecondsLeft > hostState.autoIntervalSec) {
+          autoSecondsLeft = hostState.autoIntervalSec;
+        }
+        saveHostState();
+        updateAutoUI();
+      }
+    });
+
+    el('btnSpeedPlus').addEventListener('click', () => {
+      if (hostState.autoIntervalSec < 30) {
+        hostState.autoIntervalSec += 1;
+        saveHostState();
+        updateAutoUI();
+      }
     });
 
     el('btnUndoDraw').addEventListener('click', () => {
@@ -1483,6 +1644,7 @@
 
     el('formVerifyCode').addEventListener('submit', (e) => {
       e.preventDefault();
+      stopAutoDraw(false);
       openVerifyModal(el('inputVerifyCode').value);
     });
 
@@ -1490,8 +1652,12 @@
       openPrintCard(hostState.mode, randomCode4());
     });
 
-    el('btnNewGame').addEventListener('click', () => el('modalNewGame').classList.remove('hidden'));
+    el('btnNewGame').addEventListener('click', () => {
+      stopAutoDraw(false);
+      el('modalNewGame').classList.remove('hidden');
+    });
     el('btnConfirmNewGame').addEventListener('click', () => {
+      stopAutoDraw(false);
       const mode = Number(document.querySelector('input[name="newMode"]:checked').value);
       const winType = document.querySelector('input[name="newWinType"]:checked').value;
       hostState.mode = mode;
@@ -1503,7 +1669,10 @@
       showToast(`Nova partida de ${mode} bolas iniciada!`);
     });
 
-    el('btnHostHome').addEventListener('click', () => showView('viewHome'));
+    el('btnHostHome').addEventListener('click', () => {
+      stopAutoDraw(false);
+      showView('viewHome');
+    });
 
     document.querySelectorAll('[data-close-modal]').forEach((btn) => {
       btn.addEventListener('click', () => el(btn.dataset.closeModal).classList.add('hidden'));
